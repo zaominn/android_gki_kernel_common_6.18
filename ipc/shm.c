@@ -44,6 +44,7 @@
 #include <linux/nsproxy.h>
 #include <linux/mount.h>
 #include <linux/ipc_namespace.h>
+#include <linux/sysv_task.h>
 #include <linux/rhashtable.h>
 #include <linux/nstree.h>
 
@@ -447,15 +448,17 @@ void exit_shm(struct task_struct *task)
 	for (;;) {
 		struct shmid_kernel *shp;
 		struct ipc_namespace *ns;
+		struct sysv_task_state *st;
 
 		task_lock(task);
 
-		if (list_empty(&task->sysvshm.shm_clist)) {
+		st = sysv_task_state_get(task, false);
+		if (!st || list_empty(&st->shm_clist)) {
 			task_unlock(task);
 			break;
 		}
 
-		shp = list_first_entry(&task->sysvshm.shm_clist, struct shmid_kernel,
+		shp = list_first_entry(&st->shm_clist, struct shmid_kernel,
 				shm_clist);
 
 		/*
@@ -706,6 +709,7 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	size_t size = params->u.size;
 	int error;
 	struct shmid_kernel *shp;
+	struct sysv_task_state *st;
 	size_t numpages = (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
 	struct file *file;
 	char name[13];
@@ -776,6 +780,12 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	shp->shm_file = file;
 	shp->shm_creator = current;
 
+	st = sysv_task_state_get(current, true);
+	if (!st) {
+		error = -ENOMEM;
+		goto no_id;
+	}
+
 	/* ipc_addid() locks shp upon success. */
 	error = ipc_addid(&shm_ids(ns), &shp->shm_perm, ns->shm_ctlmni);
 	if (error < 0)
@@ -784,7 +794,7 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	shp->ns = ns;
 
 	task_lock(current);
-	list_add(&shp->shm_clist, &current->sysvshm.shm_clist);
+	list_add(&shp->shm_clist, &st->shm_clist);
 	task_unlock(current);
 
 	/*

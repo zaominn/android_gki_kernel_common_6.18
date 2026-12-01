@@ -84,6 +84,7 @@
 #include <linux/rwsem.h>
 #include <linux/nsproxy.h>
 #include <linux/ipc_namespace.h>
+#include <linux/sysv_task.h>
 #include <linux/sched/wake_q.h>
 #include <linux/nospec.h>
 #include <linux/rhashtable.h>
@@ -1849,9 +1850,14 @@ COMPAT_SYSCALL_DEFINE4(old_semctl, int, semid, int, semnum, int, cmd, int, arg)
  */
 static inline int get_undo_list(struct sem_undo_list **undo_listp)
 {
+	struct sysv_task_state *st;
 	struct sem_undo_list *undo_list;
 
-	undo_list = current->sysvsem.undo_list;
+	st = sysv_task_state_get(current, true);
+	if (!st)
+		return -ENOMEM;
+
+	undo_list = st->undo_list;
 	if (!undo_list) {
 		undo_list = kzalloc(sizeof(*undo_list), GFP_KERNEL_ACCOUNT);
 		if (undo_list == NULL)
@@ -1860,7 +1866,7 @@ static inline int get_undo_list(struct sem_undo_list **undo_listp)
 		refcount_set(&undo_list->refcnt, 1);
 		INIT_LIST_HEAD(&undo_list->list_proc);
 
-		current->sysvsem.undo_list = undo_list;
+		WRITE_ONCE(st->undo_list, undo_list);
 	}
 	*undo_listp = undo_list;
 	return 0;
@@ -2306,16 +2312,19 @@ SYSCALL_DEFINE3(semop, int, semid, struct sembuf __user *, tsops,
 int copy_semundo(u64 clone_flags, struct task_struct *tsk)
 {
 	struct sem_undo_list *undo_list;
+	struct sysv_task_state *st;
 	int error;
 
 	if (clone_flags & CLONE_SYSVSEM) {
+		st = sysv_task_state_get(tsk, true);
+		if (!st)
+			return -ENOMEM;
 		error = get_undo_list(&undo_list);
 		if (error)
 			return error;
 		refcount_inc(&undo_list->refcnt);
-		tsk->sysvsem.undo_list = undo_list;
-	} else
-		tsk->sysvsem.undo_list = NULL;
+		WRITE_ONCE(st->undo_list, undo_list);
+	}
 
 	return 0;
 }
@@ -2334,12 +2343,17 @@ int copy_semundo(u64 clone_flags, struct task_struct *tsk)
  */
 void exit_sem(struct task_struct *tsk)
 {
+	struct sysv_task_state *st;
 	struct sem_undo_list *ulp;
 
-	ulp = tsk->sysvsem.undo_list;
+	st = sysv_task_state_get(tsk, false);
+	if (!st)
+		return;
+
+	ulp = st->undo_list;
 	if (!ulp)
 		return;
-	tsk->sysvsem.undo_list = NULL;
+	WRITE_ONCE(st->undo_list, NULL);
 
 	if (!refcount_dec_and_test(&ulp->refcnt))
 		return;
