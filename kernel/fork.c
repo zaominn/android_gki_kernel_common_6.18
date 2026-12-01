@@ -20,6 +20,7 @@
 #include <linux/sched/numa_balancing.h>
 #include <linux/sched/stat.h>
 #include <linux/sched/task.h>
+#include <linux/sysv_task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/sched/cputime.h>
 #include <linux/sched/ext.h>
@@ -498,6 +499,7 @@ void free_task(struct task_struct *tsk)
 	WARN_ON_ONCE(tsk->seccomp.filter);
 #endif
 	cpufreq_task_times_exit(tsk);
+	sysv_task_state_free(tsk);
 	release_user_cpus_ptr(tsk);
 	scs_release(tsk);
 
