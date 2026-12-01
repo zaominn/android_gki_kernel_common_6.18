@@ -1,0 +1,2 @@
+obj-$(CONFIG_REKERNEL) += rekernel.o
+rekernel-y := rekernel_main.o rekernel_netlink.o rekernel_binder.o rekernel_signal.o rekernel_netfilter.o
