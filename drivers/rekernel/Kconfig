@@ -1,0 +1,3 @@
+config REKERNEL
+	bool "Re:Kernel freezer events"
+	depends on ANDROID_VENDOR_HOOKS && NETFILTER && CGROUPS
