@@ -635,6 +635,7 @@ static inline void tcp_ecn_send_syn(struct sock *sk, struct sk_buff *skb)
 		} else {
 			tcp_ecn_mode_set(tp, TCP_ECN_MODE_RFC3168);
 		}
+		tcp_set_ecn_low_from_dst(sk, __sk_dst_get(sk));
 	}
 }
 

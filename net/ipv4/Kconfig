@@ -664,6 +664,10 @@ config TCP_CONG_CDG
 	    delay gradients." In Networking 2011. Preprint:
 	    http://caia.swin.edu.au/cv/dahayes/content/networking2011-cdg-preprint.pdf
 
+config TCP_CONG_BBR3
+	bool "BBR version 3 TCP congestion control"
+	default n
+
 config TCP_CONG_BBR
 	tristate "BBR TCP"
 	default n
@@ -713,6 +717,9 @@ choice
 	config DEFAULT_CDG
 		bool "CDG" if TCP_CONG_CDG=y
 
+	config DEFAULT_BBR3
+		bool "BBR3" if TCP_CONG_BBR3
+
 	config DEFAULT_BBR
 		bool "BBR" if TCP_CONG_BBR=y
 
@@ -740,6 +747,7 @@ config DEFAULT_TCP_CONG
 	default "dctcp" if DEFAULT_DCTCP
 	default "cdg" if DEFAULT_CDG
 	default "bbr" if DEFAULT_BBR
+	default "bbr3" if DEFAULT_BBR3
 	default "cubic"
 
 config TCP_SIGPOOL
