@@ -404,6 +404,8 @@ static inline void tcp_dec_quickack_mode(struct sock *sk)
 #define	TCP_ECN_DEMAND_CWR	BIT(2)
 #define	TCP_ECN_SEEN		BIT(3)
 #define	TCP_ECN_MODE_ACCECN	BIT(4)
+#define	TCP_ECN_LOW		BIT(5)
+#define	TCP_ECN_ECT_PERMANENT	BIT(6)
 
 #define	TCP_ECN_DISABLED	0
 #define	TCP_ECN_MODE_PENDING	(TCP_ECN_MODE_RFC3168 | TCP_ECN_MODE_ACCECN)
@@ -841,6 +843,15 @@ static inline u32 __tcp_set_rto(const struct tcp_sock *tp)
 
 u32 tcp_delack_max(const struct sock *sk);
 
+static inline void tcp_set_ecn_low_from_dst(struct sock *sk,
+					    const struct dst_entry *dst)
+{
+	struct tcp_sock *tp = tcp_sk(sk);
+
+	if (dst && dst_feature(dst, RTAX_FEATURE_ECN_LOW))
+		tp->ecn_flags |= TCP_ECN_LOW;
+}
+
 /* Compute the actual rto_min value */
 static inline u32 tcp_rto_min(const struct sock *sk)
 {
@@ -944,6 +955,12 @@ void tcp_mstamp_refresh(struct tcp_sock *tp);
 static inline u32 tcp_stamp_us_delta(u64 t1, u64 t0)
 {
 	return max_t(s64, t1 - t0, 0);
+}
+
+
+static inline u32 tcp_stamp32_us_delta(u32 t1, u32 t0)
+{
+	return max_t(s32, t1 - t0, 0);
 }
 
 /* provide the departure time in us unit */
@@ -1055,10 +1072,33 @@ struct tcp_skb_cb {
 			      unused:11;
 			/* pkts S/ACKed so far upon tx of skb, incl retrans: */
 			__u32 delivered;
+#ifdef __GENKSYMS__
 			/* start of send pipeline phase */
 			u64 first_tx_mstamp;
 			/* when we reached the "delivered" count */
 			u64 delivered_mstamp;
+#else
+			union {
+				u64 __kabi_placeholder_f_tx;
+				struct {
+					/* start of send pipeline phase */
+					u32 first_tx_mstamp;
+#define TCPCB_IN_FLIGHT_BITS 20
+#define TCPCB_IN_FLIGHT_MAX ((1U << TCPCB_IN_FLIGHT_BITS) - 1)
+					u32 in_flight:20,
+					unused2:12;
+				};
+			};
+			union {
+				u64 __kabi_placeholder_del_mst;
+				struct {
+					/* when we reached the "delivered" count */
+					u32 delivered_mstamp;
+
+					u32 lost;
+				};
+			};
+#endif
 		} tx;   /* only used for outgoing skbs */
 		union {
 			struct inet_skb_parm	h4;
@@ -1173,6 +1213,9 @@ enum tcp_ca_event {
 	CA_EVENT_ECN_IS_CE,	/* received CE marked IP packet */
 };
 
+
+#define CA_EVENT_TLP_RECOVERY 6
+
 /* Information about inbound ACK, passed to cong_ops->in_ack_event() */
 enum tcp_ca_ack_event_flags {
 	CA_ACK_SLOWPATH		= (1 << 0),	/* In slow path processing */
@@ -1199,9 +1242,13 @@ enum tcp_ca_ack_event_flags {
 #define TCP_CONG_ECT_1_NEGOTIATION	BIT(3)
 /* Cannot fallback to RFC3168 during AccECN negotiation */
 #define TCP_CONG_NO_FALLBACK_RFC3168	BIT(4)
+#define TCP_CONG_WANTS_CE_EVENTS	BIT(5)
+#define TCP_CONG_HAS_LOSS_HOOK		BIT(6)
+#define TCP_CONG_WANTS_FAST_ACK		BIT(7)
 #define TCP_CONG_MASK  (TCP_CONG_NON_RESTRICTED | TCP_CONG_NEEDS_ECN | \
 			TCP_CONG_NEEDS_ACCECN | TCP_CONG_ECT_1_NEGOTIATION | \
-			TCP_CONG_NO_FALLBACK_RFC3168)
+			TCP_CONG_NO_FALLBACK_RFC3168 | TCP_CONG_WANTS_CE_EVENTS | \
+			TCP_CONG_HAS_LOSS_HOOK | TCP_CONG_WANTS_FAST_ACK)
 
 union tcp_cc_info;
 
@@ -1326,6 +1373,15 @@ static inline char *tcp_ca_get_name_by_key(u32 key, char *buffer)
 }
 #endif
 
+static inline bool tcp_ca_wants_ce_events(const struct sock *sk)
+{
+	const struct inet_connection_sock *icsk = inet_csk(sk);
+
+	return icsk->icsk_ca_ops &&
+	       (icsk->icsk_ca_ops->flags & (TCP_CONG_NEEDS_ECN |
+					    TCP_CONG_WANTS_CE_EVENTS));
+}
+
 static inline bool tcp_ca_needs_ecn(const struct sock *sk)
 {
 	const struct inet_connection_sock *icsk = inet_csk(sk);
@@ -1376,6 +1432,14 @@ void tcp_rate_check_app_limited(struct sock *sk);
 static inline bool tcp_skb_sent_after(u64 t1, u64 t2, u32 seq1, u32 seq2)
 {
 	return t1 > t2 || (t1 == t2 && after(seq1, seq2));
+}
+
+
+static inline bool tcp_skb_tx_in_flight_is_suspicious(u32 skb_pcount,
+						      u32 skb_sacked_flags,
+						      u32 tx_in_flight)
+{
+	return (skb_pcount > tx_in_flight) && !(skb_sacked_flags & TCPCB_LOST);
 }
 
 /* These functions determine how the current flow behaves in respect of SACK
@@ -2576,6 +2640,105 @@ void tcp_plb_update_state(const struct sock *sk, struct tcp_plb_state *plb,
 			  const int cong_ratio);
 void tcp_plb_check_rehash(struct sock *sk, struct tcp_plb_state *plb);
 void tcp_plb_update_state_upon_rto(struct sock *sk, struct tcp_plb_state *plb);
+
+struct bbr3 {
+	u32	min_rtt_us;
+	u32	min_rtt_stamp;
+	u32	probe_rtt_done_stamp;
+	u32	probe_rtt_min_us;
+	u32	probe_rtt_min_stamp;
+	u32     next_rtt_delivered;
+	u64	cycle_mstamp;
+	u32     mode:2,
+		prev_ca_state:3,
+		round_start:1,
+		ce_state:1,
+		bw_probe_up_rounds:5,
+		try_fast_path:1,
+		idle_restart:1,
+		probe_rtt_round_done:1,
+		init_cwnd:7,
+		unused_1:10;
+	u32	pacing_gain:10,
+		cwnd_gain:10,
+		full_bw_reached:1,
+		full_bw_cnt:2,
+		cycle_idx:2,
+		has_seen_rtt:1,
+		unused_2:6;
+	u32	prior_cwnd;
+	u32	full_bw;
+
+
+	u64	ack_epoch_mstamp;
+	u16	extra_acked[2];
+	u32	ack_epoch_acked:20,
+		extra_acked_win_rtts:5,
+		extra_acked_win_idx:1,
+
+		full_bw_now:1,
+		startup_ecn_rounds:2,
+		loss_in_cycle:1,
+		ecn_in_cycle:1,
+		unused_3:1;
+	u32	loss_round_delivered;
+	u32	undo_bw_lo;
+	u32	undo_inflight_lo;
+	u32	undo_inflight_hi;
+	u32	bw_latest;
+	u32	bw_lo;
+	u32	bw_hi[2];
+	u32	inflight_latest;
+	u32	inflight_lo;
+	u32	inflight_hi;
+	u32	bw_probe_up_cnt;
+	u32	bw_probe_up_acks;
+	u32	probe_wait_us;
+	u32	prior_rcv_nxt;
+	u32	ecn_eligible:1,
+		ecn_alpha:9,
+		bw_probe_samples:1,
+		prev_probe_too_high:1,
+		stopped_risky_probe:1,
+		rounds_since_probe:8,
+		loss_round_start:1,
+		loss_in_round:1,
+		ecn_in_round:1,
+		ack_phase:3,
+		loss_events_in_round:4,
+		initialized:1;
+	u32	alpha_last_delivered;
+	u32	alpha_last_delivered_ce;
+
+	u32	bbr_tx_in_flight;
+	u32	bbr_lost;
+	u8	bbr_is_ece;
+	u8	bbr_is_acking_tlp_retrans_seq;
+	u8	tlp_orig_data_app_limited;
+	u8	unused_4;
+	struct tcp_plb_state plb;
+
+
+	void (*skb_marked_lost)(struct sock *sk, const struct sk_buff *skb);
+
+	const struct sock *owner;
+};
+
+
+static inline struct bbr3 *bbr3_ctx_if_active(const struct sock *sk)
+{
+	const struct inet_connection_sock *icsk = inet_csk(sk);
+	struct bbr3 *bbr;
+
+	if (icsk->icsk_ca_ops &&
+	    (icsk->icsk_ca_ops->flags & TCP_CONG_HAS_LOSS_HOOK)) {
+		bbr = *(struct bbr3 **)inet_csk_ca(sk);
+		if (bbr && bbr->owner == sk)
+			return bbr;
+	}
+	return NULL;
+}
+
 
 static inline void tcp_warn_once(const struct sock *sk, bool cond, const char *str)
 {
